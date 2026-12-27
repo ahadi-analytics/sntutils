@@ -69,7 +69,7 @@ chirps_options <- function() {
 #' @export
 check_chirps_available <- function(dataset_code = "africa_monthly") {
   base_url <- paste0(
-    "https://data.chc.ucsb.edu/products/CHIRPS-2.0/",
+    "https://data.chc.ucsb.edu/products/CHIRPS/v2.0/",
     dataset_code, "/tifs/"
   )
 
@@ -210,7 +210,7 @@ download_chirps <- function(dataset, start, end = NULL,
   freq <- sel$frequency
   subdir <- sel$subdir
   base_url <- paste0(
-    "https://data.chc.ucsb.edu/products/CHIRPS-2.0/", subdir)
+    "https://data.chc.ucsb.edu/products/CHIRPS/v2.0/", subdir)
 
   if (is.null(end)) {
     dates <- as.Date(paste0(start, "-01"))
