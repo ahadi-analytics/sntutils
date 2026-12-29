@@ -70,6 +70,18 @@
   return(list(url = url, filename = local_fn))
 }
 
+# internal helper: TRUE for files that start with a GeoTIFF signature. catches
+# error pages that a proxy or server saved in place of the raster.
+#' @importFrom rlang %||%
+#' @noRd
+.is_tiff <- function(paths) {
+  signatures <- c("49492a00", "4d4d002a", "49492b00", "4d4d002b")
+  vapply(paths, function(path) {
+    file.exists(path) &&
+      paste(readBin(path, "raw", 4), collapse = "") %in% signatures
+  }, logical(1), USE.NAMES = FALSE)
+}
+
 # internal helper: download many urls to dests concurrently. tries the
 # worldpop ftp mirror first (~60x faster than the throttled https), then
 # falls back to https per file. skips existing files; writes to .part
@@ -93,9 +105,10 @@
   # time, back off between retries, and resume partial files
   fetched <- rep(FALSE, length(missing_idx))
   not_on_server <- rep(FALSE, length(missing_idx))
+  refused <- rep(FALSE, length(missing_idx))
   backoffs <- c(0, 10, 30)
   for (attempt in 1:3) {
-    todo <- which(!fetched & !not_on_server)
+    todo <- which(!fetched & !not_on_server & !refused)
     if (length(todo) == 0) break
     if (backoffs[attempt] > 0) {
       if (!quiet) {
@@ -111,8 +124,12 @@
         ftp_urls[chunk], part_paths[chunk],
         resume = TRUE, progress = !quiet, timeout = 600
       ))
-      fetched[chunk] <- ftp_results$success %in% TRUE &
-        file.exists(part_paths[chunk])
+      # curl reports success for any response, including an error page
+      answered <- ftp_results$success %in% TRUE
+      fetched[chunk] <- answered & .is_tiff(part_paths[chunk])
+      # a wrong answer will not improve on retry, so go straight to https
+      refused[chunk] <- answered & !fetched[chunk]
+      unlink(part_paths[chunk][refused[chunk]])
       # 550 = not on the server; do not retry
       not_on_server[chunk] <- !fetched[chunk] &
         grepl("550", ftp_results$error)
@@ -146,7 +163,7 @@
       responses,
       function(response) inherits(response, "httr2_response"),
       logical(1)
-    )
+    ) & .is_tiff(part_paths[retry_idx])
   }
 
   file.rename(part_paths[fetched], dests[missing_idx][fetched])

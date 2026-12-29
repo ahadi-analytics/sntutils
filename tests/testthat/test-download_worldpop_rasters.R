@@ -890,3 +890,75 @@ testthat::test_that(
     testthat::expect_equal(unname(result$counts[["DZA"]]), 1)
   }
 )
+
+testthat::test_that(".worldpop_fetch: an error page is not kept as a raster", {
+  temp_dir <- setup_temp_dir()
+  on.exit(unlink(temp_dir, recursive = TRUE))
+  raster <- file.path(temp_dir, "source.tif")
+  terra::writeRaster(terra::rast(nrows = 2, ncols = 2, vals = 1:4), raster)
+  url <- "https://data.worldpop.org/GIS/example.tif"
+  ftp_calls <- 0
+  page <- "<html>400 Bad Request</html>"
+
+  # curl reports success for an error page, as it does behind some proxies
+  testthat::local_mocked_bindings(
+    multi_download = function(urls, destfiles, ...) {
+      ftp_calls <<- ftp_calls + 1
+      for (path in destfiles) writeLines(page, path)
+      data.frame(success = rep(TRUE, length(urls)), error = NA_character_)
+    },
+    .package = "curl"
+  )
+  https_gives <- function(write_file) {
+    function(reqs, paths, ...) {
+      for (path in paths) write_file(path)
+      lapply(reqs, function(req) httr2::response(200))
+    }
+  }
+
+  # falls back to https at once, without retrying the mirror
+  dest <- file.path(temp_dir, "good.tif")
+  testthat::with_mocked_bindings(
+    ok <- suppressMessages(.worldpop_fetch(url, dest, quiet = TRUE)),
+    req_perform_parallel = https_gives(
+      function(path) file.copy(raster, path, overwrite = TRUE)
+    ),
+    .package = "httr2"
+  )
+  testthat::expect_true(ok)
+  testthat::expect_equal(ftp_calls, 1)
+  testthat::expect_equal(terra::values(terra::rast(dest))[, 1], 1:4)
+
+  # reports failure and leaves nothing behind if https gives a page too
+  dest <- file.path(temp_dir, "bad.tif")
+  testthat::with_mocked_bindings(
+    ok <- suppressMessages(.worldpop_fetch(url, dest, quiet = TRUE)),
+    req_perform_parallel = https_gives(function(path) writeLines(page, path)),
+    .package = "httr2"
+  )
+  testthat::expect_false(ok)
+  testthat::expect_equal(
+    sort(list.files(temp_dir)), c("good.tif", "source.tif")
+  )
+})
+
+testthat::test_that(".worldpop_fetch: a raster from the mirror is kept", {
+  temp_dir <- setup_temp_dir()
+  on.exit(unlink(temp_dir, recursive = TRUE))
+  raster <- file.path(temp_dir, "source.tif")
+  terra::writeRaster(terra::rast(nrows = 2, ncols = 2, vals = 1:4), raster)
+  testthat::local_mocked_bindings(
+    multi_download = function(urls, destfiles, ...) {
+      file.copy(rep(raster, length(destfiles)), destfiles, overwrite = TRUE)
+      data.frame(success = rep(TRUE, length(urls)), error = NA_character_)
+    },
+    .package = "curl"
+  )
+  testthat::local_mocked_bindings(
+    req_perform_parallel = function(...) stop("https should not be used"),
+    .package = "httr2"
+  )
+  dests <- file.path(temp_dir, c("a.tif", "b.tif"))
+  urls <- paste0("https://data.worldpop.org/GIS/", c("a.tif", "b.tif"))
+  testthat::expect_equal(.worldpop_fetch(urls, dests, TRUE), c(TRUE, TRUE))
+})
